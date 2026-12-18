@@ -1,3 +1,22 @@
+v2.0:
+  - The tank is set up from the GUI like a tank input of a GX device (Settings > Devices > <tank> >
+      Setup): standard (European, US, Custom), sensor value when empty and when full, live sensor
+      value, capacity, fluid type, custom shape, averaging time, low and high level alarms, name.
+      Settings kept in localsettings (/Settings/Devices/ads1115_tank0)
+  - Level, status, shape, averaging and alarms computed as dbus-adc 1.50 (Venus OS GX tank inputs):
+      a reading out of range now shows as Error instead of 0 %
+  - Low and high level alarms raise Venus OS notifications
+  - Fix: capacity and fluid type changed in the GUI were lost at the next start
+  - Device instance kept at 20 (VRM history goes on), now in ClassAndVrmInstance, editable
+  - First start: the version 1 tank values of tank-sensor.conf become the settings and their lines
+      are commented out; /Settings/Tank/20 removed. The file now only holds the wiring (new key
+      V_SUPPLY)
+  - Reads once a second (was every 3 s); only changes are sent on D-Bus / MQTT
+  - Runs from the package directory; the setup removes the version 1 copy in /data/dbus-tank-ads1115
+  - main.py --print (readings, no D-Bus) and --simulate FILE (sender resistance read from a file)
+  - Unit tests (tests/, velib faked)
+  - Tested on Venus OS v3.86, Raspberry Pi 5
+
 v1.1:
   - Real I2C mode enabled by default (--simulate removed from service)
   - Calibration comments added in tank-sensor.conf (Osculati 27.161.15 sensor)

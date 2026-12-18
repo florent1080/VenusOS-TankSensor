@@ -1,13 +1,20 @@
 #!/bin/bash
 
 # VenusOS-TankSensor setup script
-# DIY ADS1115 tank level sensor integration for Venus OS
+# A resistive tank sender (European 0-180 ohm, US 240-30 ohm or custom) read by an ADS1115 ADC on
+# the I2C bus of the Raspberry Pi, published on D-Bus like a tank input of a GX device: it is set
+# up from the GUI (Settings > Devices > <tank> > Setup), with the pages of a Cerbo GX tank input.
 #
 # This script installs/uninstalls:
-#   - D-Bus tank service (dbus-tank-ads1115)
-#   - ADS1115 I2C driver module
-#   - Test simulator script
-#   - Default config file (preserves existing)
+#   - the dbus-tank-ads1115 runit service (SetupHelper, services/dbus-tank-ads1115), which runs the
+#     code straight from this package directory
+#   - the wiring file /data/dbus-tank-ads1115/tank-sensor.conf (I2C bus and address, ADC input,
+#     reference resistor, supply voltage): installed when missing, never overwritten
+# Version 1 ran a copy of its code from /data/dbus-tank-ads1115: that copy is removed. The tank
+# values version 1 kept in tank-sensor.conf become the GUI settings at the first start of the
+# service, which then comments those lines out.
+# User data is never removed: the wiring file, and the tank settings in localsettings
+# (/Settings/Devices/ads1115_tank0).
 
 packageDir="$(dirname "$(realpath "$0")")"
 
@@ -15,10 +22,15 @@ packageDir="$(dirname "$(realpath "$0")")"
 source "/data/SetupHelper/HelperResources/IncludeHelpers"
 #### end of lines to include helper resources
 
+SERVICE=dbus-tank-ads1115
+dataDir=/data/dbus-tank-ads1115
+confFile="$dataDir/tank-sensor.conf"
+
 #### running manually and target just install or uninstall
 if [ $scriptAction == 'NONE' ] ; then
     echo
-    echo "This package adds DIY ADS1115 tank level sensor support to Venus OS"
+    echo "This package reads a resistive tank sender with an ADS1115 ADC and shows it as a tank,"
+    echo "set up from the GUI like a tank input of a GX device"
     echo
     scriptAction=$(promptForAction)
 fi
@@ -26,58 +38,63 @@ fi
 if [ $scriptAction == 'INSTALL' ] ; then
     logMessage "installing VenusOS-TankSensor"
 
-    # Create target directory
-    mkdir -p /data/dbus-tank-ads1115
+    # Fix line endings (CRLF -> LF) in case files were edited on Windows
+    find "$packageDir/src" "$packageDir/services" -type f \( -name '*.py' -o -name 'run' \) \
+        -exec sed -i 's/\r//g' {} +
+    chmod +x "$packageDir/src/main.py" "$packageDir/services/$SERVICE/run" \
+        "$packageDir/services/$SERVICE/log/run"
+    logMessage "line endings normalized (LF)"
 
-    # Install Python scripts
-    cp "$packageDir/dbus-tank-ads1115.py" /data/dbus-tank-ads1115/
-    cp "$packageDir/ads1115.py" /data/dbus-tank-ads1115/
-    cp "$packageDir/test_tank_sim.py" /data/dbus-tank-ads1115/
-    chmod +x /data/dbus-tank-ads1115/dbus-tank-ads1115.py
-    chmod +x /data/dbus-tank-ads1115/test_tank_sim.py
-    logMessage "Python scripts installed"
+    # Wiring file: installed once, then it belongs to the user
+    mkdir -p "$dataDir"
+    if [ ! -f "$confFile" ] ; then
+        cp "$packageDir/tank-sensor.conf" "$confFile"
+        sed -i 's/\r//g' "$confFile"
+        logMessage "default wiring file installed: $confFile"
+    else
+        logMessage "wiring file kept: $confFile"
+    fi
 
-    # Fix line endings (CRLF → LF) in case files were edited on Windows
-    for f in /data/dbus-tank-ads1115/*.py; do
-        sed -i 's/\r//g' "$f"
+    # Version 1 ran a copy of its code from the data directory
+    removed=false
+    for f in dbus-tank-ads1115.py ads1115.py test_tank_sim.py ; do
+        if [ -f "$dataDir/$f" ] ; then
+            rm -f "$dataDir/$f"
+            removed=true
+        fi
     done
-    logMessage "line endings fixed"
-
-    # Install config file (only if not already present — preserve user edits)
-    if [ ! -f /data/dbus-tank-ads1115/tank-sensor.conf ] ; then
-        cp "$packageDir/tank-sensor.conf" /data/dbus-tank-ads1115/tank-sensor.conf
-        sed -i 's/\r//g' /data/dbus-tank-ads1115/tank-sensor.conf
-        logMessage "default config installed"
-    else
-        logMessage "config file already exists, preserved"
+    rm -rf "$dataDir/__pycache__"
+    rm -f /tmp/tank-sim-level
+    if $removed ; then
+        logMessage "version 1 code removed from $dataDir"
     fi
 
-    # Verify I2C is available
-    if [ -e /dev/i2c-1 ]; then
-        logMessage "I2C bus /dev/i2c-1 available"
-    else
-        logMessage "WARNING: /dev/i2c-1 not found — I2C may not be enabled"
-        logMessage "Add dtparam=i2c_arm=on to /u-boot/config.txt and reboot"
+    # Checks: warnings only
+    if ! python3 -c 'import dbus, dbus.mainloop.glib; from gi.repository import GLib' 2> /dev/null ; then
+        logMessage "WARNING: dbus-python or GLib missing: the service cannot run"
+    fi
+    if [ ! -f /opt/victronenergy/dbus-systemcalc-py/ext/velib_python/vedbus.py ] ; then
+        logMessage "WARNING: velib_python not found: nothing can be published on D-Bus"
+    fi
+    bus=$(sed -n 's/^[[:space:]]*I2C_BUS[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$confFile" | tail -n 1)
+    bus=${bus:-1}
+    if [ ! -e "/dev/i2c-$bus" ] ; then
+        logMessage "WARNING: /dev/i2c-$bus not found: add dtparam=i2c_arm=on to /u-boot/config.txt and reboot"
     fi
 
+    # The service runs this directory's code: restart it so an update takes effect. SetupHelper
+    # restarts it itself when its run file changes (endScript below).
+    if serviceIsUp $SERVICE && cmp -s "$packageDir/services/$SERVICE/run" "/service/$SERVICE/run" ; then
+        svc -t "/service/$SERVICE"
+        logMessage "$SERVICE restarted"
+    fi
 fi
 
 if [ $scriptAction == 'UNINSTALL' ] ; then
     logMessage "uninstalling VenusOS-TankSensor"
-
-    # Remove Python scripts (but preserve config)
-    rm -f /data/dbus-tank-ads1115/dbus-tank-ads1115.py
-    rm -f /data/dbus-tank-ads1115/ads1115.py
-    rm -f /data/dbus-tank-ads1115/test_tank_sim.py
-    logMessage "Python scripts removed"
-
-    # Note: tank-sensor.conf is NOT removed (user data)
-    logMessage "config file preserved (/data/dbus-tank-ads1115/tank-sensor.conf)"
-
-    # Clean up simulation file
-    rm -f /tmp/tank-sim-level
+    logMessage "wiring file $confFile and tank settings (localsettings) kept"
 fi
 
 # Let SetupHelper handle:
-#   INSTALL_SERVICES — installs dbus-tank-ads1115 runit service
+#   INSTALL_SERVICES — installs (or on uninstall removes) the dbus-tank-ads1115 runit service
 endScript INSTALL_SERVICES
